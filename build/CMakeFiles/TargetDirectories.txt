@@ -1,3 +1,0 @@
-C:/Users/Kyle/Desktop/jedGB/build/CMakeFiles/jedGB.dir
-C:/Users/Kyle/Desktop/jedGB/build/CMakeFiles/edit_cache.dir
-C:/Users/Kyle/Desktop/jedGB/build/CMakeFiles/rebuild_cache.dir
