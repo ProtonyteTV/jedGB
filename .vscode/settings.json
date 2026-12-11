@@ -1,0 +1,15 @@
+{
+  "terminal.integrated.env.windows": {
+    "PATH": "C:\\msys64\\ucrt64\\bin;${env:PATH}"
+  },
+  "cmake.cmakePath": "C:/msys64/ucrt64/bin/cmake.exe",
+  "cmake.generator": "Ninja",
+  "cmake.environment": {
+    "PATH": "C:/msys64/ucrt64/bin;${env:PATH}"
+  },
+  "cmake.configureSettings": {
+    "CMAKE_C_COMPILER": "C:/msys64/ucrt64/bin/gcc.exe",
+    "CMAKE_CXX_COMPILER": "C:/msys64/ucrt64/bin/g++.exe",
+    "CMAKE_PREFIX_PATH": "C:/msys64/ucrt64"
+  }
+}

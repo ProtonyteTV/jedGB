@@ -17,6 +17,7 @@ set(SOURCES
     src/ppu.cpp
     src/cartridge.cpp
     src/apu.cpp
+    src/touch_controls.cpp
     src/jedgb_api.cpp
     src/tinyfiledialogs.c
 )
@@ -29,7 +30,10 @@ target_include_directories(jedGB PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(jedGB PRIVATE comdlg32)
+    target_link_libraries(jedGB PRIVATE mingw32)
+    if(TARGET SDL2::SDL2main)
+        target_link_libraries(jedGB PRIVATE SDL2::SDL2main)
+    endif()
     if(TARGET SDL2::SDL2-static)
         target_link_libraries(jedGB PRIVATE SDL2::SDL2-static)
     elseif(TARGET SDL2::SDL2)
@@ -37,10 +41,7 @@ if(WIN32)
     else()
         target_link_libraries(jedGB PRIVATE ${SDL2_LIBRARIES})
     endif()
-
-    if(TARGET SDL2::SDL2main)
-        target_link_libraries(jedGB PRIVATE SDL2::SDL2main)
-    endif()
+    target_link_libraries(jedGB PRIVATE comdlg32)
 else()
     if(TARGET SDL2::SDL2)
         target_link_libraries(jedGB PRIVATE SDL2::SDL2)

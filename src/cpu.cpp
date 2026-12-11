@@ -9,10 +9,18 @@ CPU::CPU(Bus& bus) : bus(bus) {
 void CPU::reset() {
     pc = 0x0100;
     sp = 0xFFFE;
-    a = 0x01; f = 0xB0;
-    b = 0x00; c = 0x13;
-    d = 0x00; e = 0xD8;
-    h = 0x01; l = 0x4D;
+    if (bus.is_cgb()) {
+        // CGB boot ROM end state
+        a = 0x11; f = 0x80;
+        b = 0x00; c = 0x00;
+        d = 0xFF; e = 0x56;
+        h = 0x00; l = 0x0D;
+    } else {
+        a = 0x01; f = 0xB0;
+        b = 0x00; c = 0x13;
+        d = 0x00; e = 0xD8;
+        h = 0x01; l = 0x4D;
+    }
     ime = false;
     enabling_ime = false;
     halt_mode = false;
@@ -192,7 +200,7 @@ int CPU::step() {
 int CPU::execute_opcode(uint8_t opcode) {
     switch (opcode) {
         case 0x00: return 4;
-        case 0x10: fetch_byte(); return 4;
+        case 0x10: fetch_byte(); bus.try_speed_switch(); return 4; // STOP (CGB speed switch)
 
         
         case 0x76: {
