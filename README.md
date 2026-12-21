@@ -1,5 +1,7 @@
 # jedGB (v2.0.0 Release)
 
+🎄 **jedPlatforms is going on a Christmas and New Year break, but jedGB will keep getting updates during the break!** 🎆
+
 A lightweight, clean, cross-platform **Game Boy (DMG-01) and Game Boy Color (CGB)** emulator engine and developer SDK written in modern C++20 and powered by SDL2.
 
 **jedGB** implements the core components of the Game Boy hardware: a Sharp-LR35902 CPU interpreter, memory-mapped I/O with OAM DMA and PPU lockouts, a scanline PPU with full Game Boy Color support, a band-limited 4-channel APU modeled on the DMG/CGB sound hardware, MBC1/MBC3/MBC5 cartridges with battery saves and a real-time clock, and a C-compatible developer API for integration across **Windows, macOS, Linux, iOS, and Android**.
