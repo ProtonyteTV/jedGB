@@ -37,6 +37,7 @@ You need a C++20 compiler and CMake 3.20 or newer. For a normal build against yo
 
 ```bash
 git clone https://github.com/jedPlatforms/jedGB.git
+git clone https://github.com/jedPlatforms/jedGB.git
 cd jedGB
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
