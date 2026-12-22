@@ -16,9 +16,9 @@ A Game Boy, Game Boy Color and Super Game Boy emulator with an SDL2 frontend and
 
 | System | Needs |
 | :--- | :--- |
-| Windows (x86-64) | Windows 10 version 1903 or later for non-English file names |
-| Linux (x86-64) | Depends on where it was built. A build made on Ubuntu 24.04 needs glibc 2.38 or later |
-| macOS | 11 or later (builds from `build-macos.sh`) |
+| Windows (x86-64) | Windows 10 or later. Non-English file names need version 1903 or later |
+| Linux (x86-64) | X11 or Wayland, and ALSA or PulseAudio for sound. A build made on Ubuntu 24.04 needs glibc 2.38 or later |
+| macOS (Apple Silicon and Intel) | macOS 11 or later (builds from `build-macos.sh`) |
 
 ## Controls
 
@@ -51,6 +51,8 @@ cmake --build build --config Release
 ```
 
 ## Static builds for distribution
+
+**Ready-made static builds will be released on December 25, 2026.**
 
 These link SDL2 into the app, so players don't have to install it. Run them from the `jedGB` folder.
 
