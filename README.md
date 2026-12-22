@@ -1,152 +1,144 @@
-# jedGB (v1.0.0 Release)
+# jedGB 27.0 "jedHeirloom"
 
-A lightweight, clean, cross-platform Game Boy (DMG-01) emulator engine and developer SDK written in modern C++20 and powered by SDL2.
+A Game Boy, Game Boy Color and Super Game Boy emulator with an SDL2 frontend and an embeddable core with a C API. Written in C++20.
 
-**jedGB** implements the core components of the Game Boy hardware, featuring an accurate Sharp-like CPU interpreter, cycle-accurate memory-mapped I/O routing, synchronous 4-mode PPU raster processing, an accurate APU sound synth, and a C-compatible developer API for seamless integration across **Windows, macOS, Linux, iOS, and Android**.
+*An heirloom is something worth keeping exactly as it was, and worth handing on.* See [release.md](release.md) for everything new in 27.0.
 
----
+## Features
 
-## 🛠️ Architectural Blueprint
+* **Accuracy:** A dot-by-dot pixel fetcher that matches all 24 DMG mealybug-tearoom images. Known gaps are listed in [release.md](release.md).
+* **Cartridges:** ROM only, MBC1, MBC2, MBC3 (with clock), MBC5, MBC6, MBC7, MMM01, HuC1, HuC3, Game Boy Camera and TAMA5.
+* **Colour:** Game Boy Color games, Super Game Boy colours and borders, and selectable palettes for original Game Boy games.
+* **Saves:** Crash-safe battery saves, `.bak` backups, 10 save-state slots, undo for the last state load and 60 seconds of rewind.
+* **Frontend:** Toolbar, gamepad support, fast forward, screenshots, remembered settings and auto-pause.
 
-The emulator architecture is partitioned into cleanly decoupled core components wrapped by an `extern "C"` API interface (`jedgb_api.h`), allowing the engine to run as a standalone SDL2 application or as an embedded library inside custom developer frontends:
+## Controls
 
-```
-                 +-----------------------------------+
-                |         Frontend / Host           |
-                |  (SDL2 App, Mobile Native, etc.)  |
-                +-----------------+-----------------+
-                                | C API Calls (jedgb_api.h)
-                                v
-+-----------------+       +-------------------+       +-----------------+
-|   CPU (cpu.cpp) | <---> |    Bus (bus.cpp)  | <---> |   PPU (ppu.cpp) |
-| Opcode Engine   |       | Memory-Mapped I/O |       | 4-Mode Raster   |
-+-----------------+       +---------+---------+       +-----------------+
-                                    |
-                                    v
-               +-------------------+ +-------------------+
-               |  APU (apu.cpp)    || Cartridge (cart.cpp)|
-               | 4-Ch Sound Synth  | | MBC3 + RAM Save   |
-               +-------------------+ +-------------------+
+| Action | Key |
+| :--- | :--- |
+| D-pad | Arrow keys |
+| A / B | `Z` / `X` |
+| Select / Start | `Backspace` / `Enter` |
+| Open ROM | `O`, or drop a file on the window |
+| Save / load state | `F5` / `F7` |
+| Undo state load | `F8` |
+| Choose slot | `0`–`9` |
+| Reset / quit (press twice) | `F6` / `Esc` |
+| Rewind / fast forward (hold) | `R` / `Tab` |
+| Pause / mute / volume | `P` / `M` / `-` `=` |
+| Next / previous palette | `N` / `Shift+N` |
+| Colour correction / SGB border | `C` / `B` |
+| Integer scaling / fullscreen | `I` / `F11` |
+| Screenshot / controls list | `F12` / `F1` |
 
-```
+## Building
 
-### Core Components
-*   **C Developer API (`jedgb_api.h` / `jedgb_api.cpp`)**: Exposes an `extern "C"` ABI for seamless integration into custom frontends without C++ compiler name mangling. Supports direct file path loading, in-memory byte buffer loading, framebuffer extraction, audio buffer streaming, and native desktop ROM picker dialogs.
-*   **CPU Interpreter (`cpu.cpp`)**: Complete implementation of the Game Boy instruction set, accurate flag behaviors, call/stack manipulation, interrupt servicing prioritization, and precise tracking of the hardware `HALT` bug condition.
-*   **System Bus (`bus.cpp`)**: Centralized memory-mapped interconnect managing address decoding across ROM banks, External Save RAM, internal Work RAM, High RAM, Timer structures, and input controllers. Includes cycle-accurate 160-cycle OAM DMA transfer routing and PPU memory lockouts.
-*   **PPU Graphics Engine (`ppu.cpp`)**: Line-by-line raster rendering machine operating across Mode 2 (OAM Search), Mode 3 (Pixel Transfer), Mode 0 (H-Blank), and Mode 1 (V-Blank). Supports background layers, internal window line tracking, sprite dynamic sorting, transparency, and rising-edge `STAT` interrupts.
-*   **APU Sound Engine (`apu.cpp`)**: Synthesizes 4-channel retro audio streams (Square 1 with Sweep, Square 2, Custom 32-nibble Wave RAM sample tables, and a 15-bit LFSR pseudo-white noise generator) pushed dynamically into standard stereo PCM audio device buffers.
-*   **MBC3 Storage Module (`cartridge.cpp`)**: Supports switchable ROM banking, switchable External Game Save RAM with automatic save-to-disk capability (`.sav`), and byte-buffer memory streaming.
-
----
-
-## 🌐 Cross-Platform Implementation Strategy
-
-To ensure **jedGB** runs seamlessly across **Windows, macOS, Linux, iOS, and Android** without requiring core C++ modifications, the architecture utilizes a multi-layered cross-platform abstraction strategy:
-
-### 1. C ABI Abstraction Layer (`jedgb_api.h` / `jedgb_api.cpp`)
-Core C++ objects (`Bus`, `CPU`, `PPU`, `APU`, `Cartridge`) are encapsulated inside an opaque pointer (`JedGBContext*`) using C-compatible function bindings (`extern "C"`). This allows languages like **Swift (iOS)**, **Kotlin (Android)**, **Rust**, and **C#** to call into `jedGB` directly without C++ compiler name mangling issues.
-
-### 2. In-Memory ROM Buffer Streaming (`cartridge.cpp`)
-On mobile operating systems (iOS and Android), applications cannot access arbitrary file paths directly due to OS security sandboxing (`content://` URIs on Android and scoped URLs on iOS). **jedGB** provides `jedgb_load_rom_buffer` (`Cartridge::load_from_buffer`), allowing mobile frontends to stream raw ROM bytes directly into the emulator from memory.
-
-### 3. Native Desktop Open-File Dialogs (`tinyfiledialogs.c`)
-For desktop platforms, `jedgb_open_rom_picker_dialog` leverages native OS API wrappers (`GetOpenFileNameA` on Windows `comdlg32.dll`) to trigger a file selection window without introducing heavy GUI framework dependencies.
-
-### 4. Universal Event & Touch Input Handling (`main.cpp`)
-The standalone frontend utilizes **SDL2** to handle window management, high-DPI scaling, physical keyboard bindings, and touchscreen touch gestures (`SDL_FINGERDOWN` and `SDL_FINGERUP`), allowing the executable to run natively on both desktop monitors and mobile touch displays.
-
-### 5. Multi-Target CMake Pipeline (`CMakeLists.txt`)
-The build system produces two distinct build targets:
-*   `jedGB`: The standalone executable frontend linked with SDL2.
-*   `jedGB-static`: The pre-compiled static engine library ready to be embedded into custom mobile or desktop SDKs.
-
----
-
-## 📊 Emulation Accuracy & Features (v1.0.0 Status)
-
-All major core hardware timing subsystems have been updated and verified for release:
-
-| Subsystem | Hardware Behavior | Status |
-| :--- | :--- | :--- |
-| **PPU Mode Timings** | Explicit 4-mode cycle transitions (Modes 2, 3, 0, 1) with rising-edge STAT interrupts | ✅ **Fixed / Accurate** |
-| **Memory Lockouts** | VRAM locked during Mode 3; OAM locked during Modes 2 and 3 when LCD is active | ✅ **Fixed / Accurate** |
-| **OAM DMA Transfers** | 160 M-cycle background transfer with High RAM (`0xFF80–0xFFFE`) CPU isolation | ✅ **Fixed / Accurate** |
-| **Hardware Timers** | 16-bit internal divider network (`DIV`), falling-edge `TIMA` stepping, and 4 T-cycle `TMA` reload delay | ✅ **Fixed / Accurate** |
-| **Joypad Matrix** | Active-low line selection (`0xFF00` bits 4/5) for direction/action buttons with edge-triggered interrupts | ✅ **Fixed / Accurate** |
-| **Native ROM Picker** | Built-in native file open dialog (`tinyfiledialogs`) for Windows/Mac/Linux | ✅ **Implemented** |
-
----
-
-## 🚀 Building & Developer SDK Integration
-
-### Prerequisites
-*   A compatible **C++20** compiler (GCC, Clang, or MSVC)
-*   **SDL2** developer libraries (for the standalone executable target)
-*   **CMake** (version 3.20 or newer)
-
-### Build Instructions
+You need a C++20 compiler and CMake 3.20 or newer. For a normal build against your installed SDL2:
 
 ```bash
-# Clone the repository
-git clone [https://github.com/jedPlatforms/jedGB.git](https://github.com/jedPlatforms/jedGB.git)
+git clone https://github.com/jedPlatforms/jedGB.git
 cd jedGB
-
-# Generate build configuration and compile
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
----
 
-## 🎮 Controller Layout
+## Static builds for distribution
 
-The emulator captures classic controller triggers natively via physical hardware mappings:
+These link SDL2 into the app, so players don't have to install it. Run them from the `jedGB` folder.
 
-| Game Boy Button | PC Keyboard Mapping |
-| :--- | :--- |
-| **D-Pad Up / Down** | `Arrow Up` / `Arrow Down` |
-| **D-Pad Left / Right** | `Arrow Left` / `Arrow Right` |
-| **Button A** | `Z` |
-| **Button B** | `X` |
-| **SELECT** | `Backspace` |
-| **START** | `Enter` |
+### Linux (Ubuntu / Debian)
 
----
+```bash
+sudo apt install build-essential cmake curl libx11-dev libxext-dev libxrandr-dev \
+  libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev
 
-## 📜 Development Notes & Timeline Synchronization
+curl -LO https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+tar xzf SDL2-2.30.9.tar.gz
 
-The current design utilizes an explicit cycle-slicing engine inside the core frame loop (`main.cpp`), feeding exact T-cycle slices sequentially across sub-modules to preserve hardware timing accuracy:
+cmake -B build-static -DCMAKE_BUILD_TYPE=Release \
+  -DJEDGB_SDL_SOURCE_DIR="$PWD/SDL2-2.30.9" -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+  -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+cmake --build build-static -j"$(nproc)"
 
-```cpp
-int cycles_this_frame = 0;
-while (cycles_this_frame < CYCLES_PER_FRAME) {
-    int cycles = cpu.step();
-    bus.tick(cycles);
-    ppu.tick(cycles);
-    apu.tick(cycles);
-    cycles_this_frame += cycles;
-}
+mkdir -p dist/jedGB
+cp build-static/jedGB README.md release.md LICENSE dist/jedGB/
+cp SDL2-2.30.9/LICENSE.txt dist/jedGB/SDL2-LICENSE.txt
+strip dist/jedGB/jedGB
+tar czf jedGB-27.0-linux-x86_64.tar.gz -C dist jedGB
 ```
 
+The C library stays dynamic. Build on the oldest distribution you want to support.
+
+### Windows (MSYS2 UCRT64 terminal)
+
+```bash
+pacman -S --needed zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-SDL2
+
+cmake -B build-static -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-static
+
+mkdir -p dist/jedGB
+cp build-static/jedGB.exe README.md release.md LICENSE dist/jedGB/
+cp /ucrt64/share/licenses/SDL2/LICENSE* dist/jedGB/
+strip dist/jedGB/jedGB.exe
+(cd dist && zip -r ../jedGB-27.0-windows-x86_64.zip jedGB)
+```
+
+Check for extra DLLs before you share it. This should list none from MSYS2 (no `SDL2.dll` or `lib*.dll`):
+
+```bash
+objdump -p build-static/jedGB.exe | grep "DLL Name"
+```
+
+### macOS
+
+```bash
+xcode-select --install
+brew install cmake
+curl -LO https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+tar xzf SDL2-2.30.9.tar.gz
+cmake -B build-static -DCMAKE_BUILD_TYPE=Release \
+  -DJEDGB_SDL_SOURCE_DIR="$PWD/SDL2-2.30.9" -DSDL_SHARED=OFF -DSDL_STATIC=ON
+cmake --build build-static
+```
+
+The result is an unsigned command-line binary. macOS will warn people who download it unless you sign and notarize it.
+
+### Phones
+
+See [android/README.md](android/README.md) and [ios/README.md](ios/README.md). These projects have not yet been built or run.
+
+## Running the tests
+
+The tests need no ROMs and no window. From the `jedGB` folder (Linux or MSYS2):
+
+```bash
+g++ -std=c++20 -O1 -Iinclude src/apu.cpp src/bus.cpp src/cartridge.cpp src/cpu.cpp \
+  src/mappers.cpp src/ppu.cpp src/sgb.cpp src/touch_controls.cpp \
+  src/tinyfiledialogs.c tests/test.cpp -o jedgb_test
+./jedgb_test
+```
+
+The run writes scratch files into the current folder.
+
+## Embedding the core
+
+Compile `apu`, `bus`, `cartridge`, `cpu`, `mappers`, `ppu`, `sgb`, `touch_controls` and `jedgb_api` from `src/` (desktop builds also need `tinyfiledialogs.c`), with `include/` on the include path. The API is in `include/jedgb_api.h`.
+
+```cpp
 #include "jedgb_api.h"
 
-// 1. Create emulator context
 JedGBContext* gb = jedgb_create();
-
-// 2. Load ROM from file path or memory byte buffer
-jedgb_load_rom(gb, "game.gb");
-
-// 3. Step frame (~59.7 FPS)
-jedgb_step_frame(gb);
-
-// 4. Retrieve 160x144 RGBA pixel framebuffer
-const uint32_t* framebuffer = jedgb_get_framebuffer(gb);
-
-// 5. Cleanup when finished
+if (jedgb_load_rom(gb, "game.gb")) {
+    jedgb_step_frame(gb);                                      // one frame
+    const uint32_t* pixels = jedgb_get_framebuffer(gb);        // 160x144 RGBA
+}
 jedgb_destroy(gb);
+```
 
----
+On Windows, paths are UTF-8 only if your program declares it, as `windows/jedgb.manifest` does.
 
-## 📝 License
+## License
 
-Distributed under the MIT License. See `LICENSE` for details.
+Distributed under the MIT License. See `LICENSE` for details. No games or boot ROMs are included.

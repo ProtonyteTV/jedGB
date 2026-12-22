@@ -3,6 +3,8 @@
 #include <array>
 #include <vector>
 
+class StateStream;
+
 // ---------------------------------------------------------------------------
 // BlipBuffer: band-limited step synthesizer.
 //
@@ -28,6 +30,9 @@ public:
     int  end_frame(int clocks);
     // Remove 'count' finished samples (high-pass filtered).
     void read(float* out, int count);
+    void clear();                       // drop all pending audio and filter history
+    void sanitize() { offset_ &= 0xFFFFFFFFull; }   // only the fraction is valid between frames
+    void serialize(StateStream& s);
 
 private:
     uint64_t factor_{0};   // samples per clock, 32.32 fixed point
@@ -59,6 +64,13 @@ public:
     bool is_cgb() const { return cgb_; }
 
     void tick(int cycles);
+    // Emulated clocks per real second; above CLOCK_RATE the sound is higher pitched (SGB)
+    void set_clock_rate(double hz) {
+        if (hz == clock_rate_) return;
+        clock_rate_ = hz;
+        left_.setup(hz, sample_rate_);
+        right_.setup(hz, sample_rate_);
+    }
     void end_frame();                 // flush everything up to "now" into the sample buffer
 
     uint8_t read(uint16_t address);   // 0xFF10-0xFF3F, plus 0xFF76/0xFF77 (CGB PCM)
@@ -69,6 +81,10 @@ public:
     void clear_sample_buffer() { out_.clear(); }
 
     void set_master_gain(float g) { gain_ = g; }
+    float master_gain() const { return gain_; }
+    int sample_rate() const { return sample_rate_; }
+
+    void serialize(StateStream& s);     // save-state support
 
 private:
     struct Envelope {
@@ -159,6 +175,7 @@ private:
     void init_post_boot();
 
     int  sample_rate_;
+    double clock_rate_{CLOCK_RATE};
     bool cgb_{false};
     bool powered_{false};
 

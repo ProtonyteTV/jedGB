@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+// SDL2 source: git clone --depth 1 -b release-2.30.9 https://github.com/libsdl-org/SDL.git android/SDL2
+def sdlDir = rootProject.file('SDL2')
+if (!new File(sdlDir, 'CMakeLists.txt').exists()) {
+    throw new GradleException("SDL2 source not found in ${sdlDir}. See android/README.md.")
+}
+
+android {
+    namespace 'com.jedplatforms.jedgb'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+
+    defaultConfig {
+        applicationId 'com.jedplatforms.jedgb'
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName '27.0'
+        externalNativeBuild {
+            cmake {
+                arguments "-DJEDGB_SDL_SOURCE_DIR=${sdlDir.absolutePath.replace('\\', '/')}",
+                          '-DANDROID_STL=c++_static'
+                targets 'jedGB', 'SDL2'
+            }
+        }
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
+    }
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    sourceSets.main.java.srcDirs += new File(sdlDir, 'android-project/app/src/main/java')
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    lint { abortOnError false }
+}

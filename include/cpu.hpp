@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 
 class Bus;
 
@@ -13,6 +14,10 @@ public:
     explicit CPU(Bus& bus);
     void reset();
     int step();
+
+    // Called before each memory access so the rest of the machine is up to date when it happens,
+    // and at the end of step() for the remaining cycles. Unset: the caller ticks after step().
+    std::function<void(int)> on_cycle;
 
     uint8_t a{0}, f{0};
     uint8_t b{0}, c{0};
@@ -54,6 +59,12 @@ public:
 
 private:
     Bus& bus;
+
+    int ticked{0};                  // cycles already passed to on_cycle in this step
+    void idle();                    // one M-cycle without a memory access
+    uint8_t read8(uint16_t address);
+    void write8(uint16_t address, uint8_t value);
+    int run_step();
 
     uint8_t fetch_byte();
     uint16_t fetch_word();

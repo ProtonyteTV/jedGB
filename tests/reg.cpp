@@ -1,0 +1,32 @@
+#include "jedgb_api.h"
+#include <cstdio>
+#include <vector>
+#include <cstdint>
+#include <cstring>
+int main() {
+    for (int cgb = 0; cgb < 2; ++cgb) {
+        std::vector<uint8_t> r(0x8000, 0);
+        r[0x100]=0; r[0x101]=0xC3; r[0x102]=0x50; r[0x103]=0x01;
+        if (cgb) r[0x143] = 0x80;
+        std::vector<uint8_t> code = {
+          0x31,0xFE,0xFF, 0xAF, 0xE0,0x40,
+          0x21,0x00,0x80, 0x01,0x00,0x18,
+          0x7D,0xAC,0x22,0x0B,0x78,0xB1,0x20,0xF8,
+          0x21,0x00,0x98, 0x01,0x00,0x04,
+          0x7D,0xAC,0x22,0x0B,0x78,0xB1,0x20,0xF8,
+          0x3E,0xE4,0xE0,0x47, 0x3E,0x91,0xE0,0x40,
+          0xF0,0x43,0x3C,0xE0,0x43, 0x06,0x00,0x05,0x20,0xFD, 0x18,0xF1 };
+        for (size_t i = 0; i < code.size(); ++i) r[0x150+i] = code[i];
+        JedGBContext* c = jedgb_create();
+        jedgb_set_serial_console_output(c, false);
+        jedgb_load_rom_buffer(c, r.data(), r.size());
+        uint64_t h = 1469598103934665603ull;
+        for (int f = 0; f < 200; ++f) {
+            jedgb_step_frame(c);
+            const uint32_t* fb = jedgb_get_framebuffer(c);
+            for (int i = 0; i < 160*144; ++i) { h ^= fb[i]; h *= 1099511628211ull; }
+        }
+        std::printf("cgb=%d hash=%016llx\n", cgb, (unsigned long long)h);
+        jedgb_destroy(c);
+    }
+}

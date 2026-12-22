@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+
+# Game Boy Color ROMs and save files
+*.gbc
+*.sav
+*.state[0-9]
+*.bmp
+*.gb
+*.bin
+*.state
+
+# Archives
+*.zip
+*.rar
+*.jed
+android/SDL2/
+android/.gradle/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+build-ios/
+tools/
+mealybug-tearoom-test/
+
+# Others
+*.bak
+release.md

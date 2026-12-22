@@ -34,6 +34,9 @@ void TouchControls::relayout() {
         pillw_ = dr_ * 0.95f;   pillh_ = std::max(dr_ * 0.30f, 1.0f);
         pily_ = std::min(cy + ch * 0.86f, B - pillh_ * 0.5f - 4.0f);
         selx_ = L + aw * 0.37f; starx_ = L + aw * 0.63f;
+        tr_  = std::min(br_ * 0.9f, ch * 0.11f);        // below A, right of Start
+        tcx_ = L + aw * 0.87f;  tcy_ = cy + ch * 0.76f;
+        rwx_ = L + aw * 0.5f;   rwy_ = cy + std::max(ch * 0.06f, pillh_ * 0.6f);
     } else {
         // Landscape: screen centered, controls overlaid on the sides
         float gh = ah, gw = gh * ar;
@@ -49,12 +52,16 @@ void TouchControls::relayout() {
         pily_ = B - pillh_ * 1.2f;
         selx_ = L + aw * 0.5f - pillw_ * 0.65f;
         starx_ = L + aw * 0.5f + pillw_ * 0.65f;
+        tr_  = dr_ * 0.6f;                       // above A and B
+        tcx_ = R - dr_ * 1.2f;  tcy_ = T + ah * 0.19f;
+        rwx_ = L + dr_ * 1.6f;  rwy_ = T + ah * 0.14f;
     }
 }
 
 void TouchControls::release_all() {
     fingers_.clear();
     mask_ = 0;
+    tx_ = ty_ = 0;
 }
 
 void TouchControls::touch(int64_t id, float x, float y, int phase) {
@@ -65,7 +72,9 @@ void TouchControls::touch(int64_t id, float x, float y, int phase) {
     } else if (it == fingers_.end()) {
         if (fingers_.size() < 10) {
             // A finger that starts on the d-pad owns it until lifted (can slide around freely)
-            fingers_.push_back({ id, x, y, in_circle(x, y, dcx_, dcy_, dr_ * 1.4f) });
+            const bool stick = tilt_on_ && !tilt_held() && in_circle(x, y, tcx_, tcy_, tr_ * 1.2f);
+            const bool rw = rewind_on_ && std::fabs(x - rwx_) <= pillw_ * 0.65f && std::fabs(y - rwy_) <= pillh_;
+            fingers_.push_back({ id, x, y, !rw && in_circle(x, y, dcx_, dcy_, dr_ * 1.4f), stick, rw });
         }
     } else {
         it->x = x; it->y = y;
@@ -75,6 +84,7 @@ void TouchControls::touch(int64_t id, float x, float y, int phase) {
 
 uint8_t TouchControls::eval(const Finger& f) const {
     uint8_t m = 0;
+    if (f.tilt || f.rewind) return 0;
     if (f.dpad) {
         float dx = f.x - dcx_, dy = f.y - dcy_;
         float ax = std::fabs(dx), ay = std::fabs(dy);
@@ -100,8 +110,37 @@ uint8_t TouchControls::eval(const Finger& f) const {
 
 void TouchControls::recompute() {
     uint8_t m = 0;
-    for (const Finger& f : fingers_) m |= eval(f);
+    tx_ = ty_ = 0;
+    for (const Finger& f : fingers_) {
+        m |= eval(f);
+        if (!f.tilt || tr_ <= 0) continue;
+        const float dx = (f.x - tcx_) / tr_, dy = (f.y - tcy_) / tr_;
+        const float len = std::max(1.0f, std::sqrt(dx * dx + dy * dy));   // stay inside the circle
+        tx_ = dx / len; ty_ = -dy / len;                                  // screen y points down
+    }
     mask_ = m;
+}
+
+bool TouchControls::tilt_held() const {
+    return std::any_of(fingers_.begin(), fingers_.end(), [](const Finger& f) { return f.tilt; });
+}
+
+void TouchControls::enable_tilt(bool on) {
+    if (on == tilt_on_) return;
+    tilt_on_ = on;
+    fingers_.erase(std::remove_if(fingers_.begin(), fingers_.end(), [](const Finger& f) { return f.tilt; }), fingers_.end());
+    recompute();
+}
+
+bool TouchControls::rewind_held() const {
+    return std::any_of(fingers_.begin(), fingers_.end(), [](const Finger& f) { return f.rewind; });
+}
+
+void TouchControls::enable_rewind(bool on) {
+    if (on == rewind_on_) return;
+    rewind_on_ = on;
+    fingers_.erase(std::remove_if(fingers_.begin(), fingers_.end(), [](const Finger& f) { return f.rewind; }), fingers_.end());
+    recompute();
 }
 
 bool TouchControls::pressed(int kind) const {
@@ -111,6 +150,8 @@ bool TouchControls::pressed(int kind) const {
         case BTN_B:      return (mask_ & 0x20) != 0;
         case BTN_SELECT: return (mask_ & 0x40) != 0;
         case BTN_START:  return (mask_ & 0x80) != 0;
+        case TILT:       return tilt_held();
+        case REWIND:     return rewind_held();
     }
     return false;
 }
@@ -118,6 +159,8 @@ bool TouchControls::pressed(int kind) const {
 TouchRect TouchControls::bounds(int kind) const {
     switch (kind) {
         case DPAD:       return { dcx_ - dr_, dcy_ - dr_, dr_ * 2, dr_ * 2 };
+        case REWIND:     return { rwx_ - pillw_ / 2, rwy_ - pillh_ / 2, pillw_, pillh_ };
+        case TILT:       return { tcx_ - tr_, tcy_ - tr_, tr_ * 2, tr_ * 2 };
         case BTN_A:      return { acx_ - br_, acy_ - br_, br_ * 2, br_ * 2 };
         case BTN_B:      return { bcx_ - br_, bcy_ - br_, br_ * 2, br_ * 2 };
         case BTN_SELECT: return { selx_ - pillw_ / 2, pily_ - pillh_ / 2, pillw_, pillh_ };

@@ -9,7 +9,17 @@ CPU::CPU(Bus& bus) : bus(bus) {
 void CPU::reset() {
     pc = 0x0100;
     sp = 0xFFFE;
-    if (bus.is_cgb()) {
+    if (bus.boot_rom_active()) {
+        // Power-on: the boot ROM at 0x0000 sets everything up
+        pc = 0x0000; sp = 0x0000;
+        a = f = b = c = d = e = h = l = 0;
+    } else if (bus.sgb_active()) {
+        // Super Game Boy boot ROM end state
+        a = 0x01; f = 0x00;
+        b = 0x00; c = 0x14;
+        d = 0x00; e = 0x00;
+        h = 0xC0; l = 0x60;
+    } else if (bus.is_cgb()) {
         // CGB boot ROM end state
         a = 0x11; f = 0x80;
         b = 0x00; c = 0x00;
@@ -27,8 +37,26 @@ void CPU::reset() {
     halt_bug = false;
 }
 
+void CPU::idle() {
+    if (on_cycle) { on_cycle(4); ticked += 4; }
+}
+
+uint8_t CPU::read8(uint16_t address) {
+    idle();
+    return bus.read(address);
+}
+
+void CPU::write8(uint16_t address, uint8_t value) {
+    // LCDC, scroll, palette and window writes are applied at the start of the write cycle, and
+    // the PPU then adds its own per-register delay. Everything else takes effect at its end.
+    const bool drawing_reg = address == 0xFF40 || address == 0xFF42 || address == 0xFF43 ||
+                             (address >= 0xFF47 && address <= 0xFF4B);
+    if (drawing_reg) { bus.write(address, value); idle(); }
+    else             { idle(); bus.write(address, value); }
+}
+
 uint8_t CPU::fetch_byte() {
-    uint8_t val = bus.read(pc);
+    uint8_t val = read8(pc);
     
     // Process HALT bug: return the byte but do NOT increment the PC
     if (halt_bug) {
@@ -47,15 +75,16 @@ uint16_t CPU::fetch_word() {
 }
 
 void CPU::push16(uint16_t val) {
+    idle();
     sp--;
-    bus.write(sp, (val >> 8) & 0xFF);
+    write8(sp, (val >> 8) & 0xFF);
     sp--;
-    bus.write(sp, val & 0xFF);
+    write8(sp, val & 0xFF);
 }
 
 uint16_t CPU::pop16() {
-    uint8_t low = bus.read(sp++);
-    uint8_t high = bus.read(sp++);
+    uint8_t low = read8(sp++);
+    uint8_t high = read8(sp++);
     return (static_cast<uint16_t>(high) << 8) | low;
 }
 
@@ -66,24 +95,26 @@ int CPU::handle_interrupts() {
 
     if (pending > 0) {
         // Kahit naka-disable ang IME, nagigising ang CPU mula sa HALT
-        halt_mode = false; 
+        halt_mode = false; bus.set_cpu_halted(false); 
 
         if (ime) {
-            // Hanapin ang unang active bit (highest priority: V-Blank -> LCD -> Timer -> Serial -> Joypad)
+            ime = false;
+            enabling_ime = false;
+            idle();
+            idle();
+            write8(--sp, pc >> 8);
+            // The push can overwrite IE (SP = 0), so the source is picked only now
+            pending = bus.read(0xFFFF) & bus.read(0xFF0F) & 0x1F;
+            write8(--sp, pc & 0xFF);
+            pc = 0x0000;                        // nothing left pending: the dispatch is cancelled
             for (int i = 0; i < 5; ++i) {
-                if (pending & (1 << i)) {
-                    ime = false;
-                    enabling_ime = false; 
-
-                    // Isulat ang pag-clear sa IF gamit ang pinakasariwang data mula sa bus
-                    uint8_t current_if = bus.read(0xFF0F);
-                    bus.write(0xFF0F, current_if & ~(1 << i));
-
-                    push16(pc);
+                if (pending & (1 << i)) {       // lowest bit has the highest priority
+                    bus.write(0xFF0F, bus.read(0xFF0F) & ~(1 << i));
                     pc = 0x0040 + (i * 8);
-                    return 20; // 5 M-cycles ang konsumo ng interrupt servicing
+                    break;
                 }
             }
+            return 20; // 5 M-cycles
         }
     }
     return 0; 
@@ -175,6 +206,13 @@ uint8_t CPU::alu_dec(uint8_t val) {
 }
 
 int CPU::step() {
+    ticked = 0;
+    const int cycles = run_step();
+    while (on_cycle && ticked < cycles) idle();
+    return cycles;
+}
+
+int CPU::run_step() {
     int interrupt_cycles = handle_interrupts();
     if (interrupt_cycles > 0) {
         return interrupt_cycles;
@@ -189,7 +227,7 @@ int CPU::step() {
     uint8_t opcode = fetch_byte();
     int cycles = execute_opcode(opcode);    // runs the (now separate) switch
 
-    if (ime_just_enabled) {
+    if (ime_just_enabled && enabling_ime) {      // DI straight after EI cancels it
         ime = true;
         enabling_ime = false;
     }
@@ -200,19 +238,19 @@ int CPU::step() {
 int CPU::execute_opcode(uint8_t opcode) {
     switch (opcode) {
         case 0x00: return 4;
-        case 0x10: fetch_byte(); bus.try_speed_switch(); return 4; // STOP (CGB speed switch)
+        case 0x10: bus.read(pc++); bus.try_speed_switch(); return 4; // STOP (CGB speed switch)
 
         
         case 0x76: {
             // HALT Logic processing
-            uint8_t pending = bus.read(0xFFFF) & bus.read(0xFF0F) & 0x1F;
+            uint8_t pending = bus.read(0xFFFF) & bus.read(0xFF0F) & 0x1F;   // internal: no bus cycle
             if (ime) {
-                halt_mode = true;
+                halt_mode = true; bus.set_cpu_halted(true);
             } else {
                 if (pending > 0) {
                     halt_bug = true; // Trigger the hardware bug!
                 } else {
-                    halt_mode = true;
+                    halt_mode = true; bus.set_cpu_halted(true);
                 }
             }
             return 4;
@@ -232,58 +270,58 @@ int CPU::execute_opcode(uint8_t opcode) {
         case 0x1E: e = fetch_byte(); return 8;
         case 0x26: h = fetch_byte(); return 8;
         case 0x2E: l = fetch_byte(); return 8;
-        case 0x36: bus.write(get_hl(), fetch_byte()); return 12;
+        case 0x36: write8(get_hl(), fetch_byte()); return 12;
         case 0x3E: a = fetch_byte(); return 8;
 
-        case 0x7F: a = a; return 4; case 0x78: a = b; return 4; case 0x79: a = c; return 4; case 0x7A: a = d; return 4; case 0x7B: a = e; return 4; case 0x7C: a = h; return 4; case 0x7D: a = l; return 4; case 0x7E: a = bus.read(get_hl()); return 8;
-        case 0x40: b = b; return 4; case 0x41: b = c; return 4; case 0x42: b = d; return 4; case 0x43: b = e; return 4; case 0x44: b = h; return 4; case 0x45: b = l; return 4; case 0x46: b = bus.read(get_hl()); return 8; case 0x47: b = a; return 4;
-        case 0x48: c = b; return 4; case 0x49: c = c; return 4; case 0x4A: c = d; return 4; case 0x4B: c = e; return 4; case 0x4C: c = h; return 4; case 0x4D: c = l; return 4; case 0x4E: c = bus.read(get_hl()); return 8; case 0x4F: c = a; return 4;
-        case 0x50: d = b; return 4; case 0x51: d = c; return 4; case 0x52: d = d; return 4; case 0x53: d = e; return 4; case 0x54: d = h; return 4; case 0x55: d = l; return 4; case 0x56: d = bus.read(get_hl()); return 8; case 0x57: d = a; return 4;
-        case 0x58: e = b; return 4; case 0x59: e = c; return 4; case 0x5A: e = d; return 4; case 0x5B: e = e; return 4; case 0x5C: e = h; return 4; case 0x5D: e = l; return 4; case 0x5E: e = bus.read(get_hl()); return 8; case 0x5F: e = a; return 4;
-        case 0x60: h = b; return 4; case 0x61: h = c; return 4; case 0x62: h = d; return 4; case 0x63: h = e; return 4; case 0x64: h = h; return 4; case 0x65: h = l; return 4; case 0x66: h = bus.read(get_hl()); return 8; case 0x67: h = a; return 4;
-        case 0x68: l = b; return 4; case 0x69: l = c; return 4; case 0x6A: l = d; return 4; case 0x6B: l = e; return 4; case 0x6C: l = h; return 4; case 0x6D: l = l; return 4; case 0x6E: l = bus.read(get_hl()); return 8; case 0x6F: l = a; return 4;
+        case 0x7F: a = a; return 4; case 0x78: a = b; return 4; case 0x79: a = c; return 4; case 0x7A: a = d; return 4; case 0x7B: a = e; return 4; case 0x7C: a = h; return 4; case 0x7D: a = l; return 4; case 0x7E: a = read8(get_hl()); return 8;
+        case 0x40: b = b; return 4; case 0x41: b = c; return 4; case 0x42: b = d; return 4; case 0x43: b = e; return 4; case 0x44: b = h; return 4; case 0x45: b = l; return 4; case 0x46: b = read8(get_hl()); return 8; case 0x47: b = a; return 4;
+        case 0x48: c = b; return 4; case 0x49: c = c; return 4; case 0x4A: c = d; return 4; case 0x4B: c = e; return 4; case 0x4C: c = h; return 4; case 0x4D: c = l; return 4; case 0x4E: c = read8(get_hl()); return 8; case 0x4F: c = a; return 4;
+        case 0x50: d = b; return 4; case 0x51: d = c; return 4; case 0x52: d = d; return 4; case 0x53: d = e; return 4; case 0x54: d = h; return 4; case 0x55: d = l; return 4; case 0x56: d = read8(get_hl()); return 8; case 0x57: d = a; return 4;
+        case 0x58: e = b; return 4; case 0x59: e = c; return 4; case 0x5A: e = d; return 4; case 0x5B: e = e; return 4; case 0x5C: e = h; return 4; case 0x5D: e = l; return 4; case 0x5E: e = read8(get_hl()); return 8; case 0x5F: e = a; return 4;
+        case 0x60: h = b; return 4; case 0x61: h = c; return 4; case 0x62: h = d; return 4; case 0x63: h = e; return 4; case 0x64: h = h; return 4; case 0x65: h = l; return 4; case 0x66: h = read8(get_hl()); return 8; case 0x67: h = a; return 4;
+        case 0x68: l = b; return 4; case 0x69: l = c; return 4; case 0x6A: l = d; return 4; case 0x6B: l = e; return 4; case 0x6C: l = h; return 4; case 0x6D: l = l; return 4; case 0x6E: l = read8(get_hl()); return 8; case 0x6F: l = a; return 4;
 
-        case 0x70: bus.write(get_hl(), b); return 8;
-        case 0x71: bus.write(get_hl(), c); return 8;
-        case 0x72: bus.write(get_hl(), d); return 8;
-        case 0x73: bus.write(get_hl(), e); return 8;
-        case 0x74: bus.write(get_hl(), h); return 8;
-        case 0x75: bus.write(get_hl(), l); return 8;
-        case 0x77: bus.write(get_hl(), a); return 8;
+        case 0x70: write8(get_hl(), b); return 8;
+        case 0x71: write8(get_hl(), c); return 8;
+        case 0x72: write8(get_hl(), d); return 8;
+        case 0x73: write8(get_hl(), e); return 8;
+        case 0x74: write8(get_hl(), h); return 8;
+        case 0x75: write8(get_hl(), l); return 8;
+        case 0x77: write8(get_hl(), a); return 8;
 
-        case 0x02: bus.write(get_bc(), a); return 8;
-        case 0x12: bus.write(get_de(), a); return 8;
-        case 0x22: bus.write(get_hl(), a); set_hl(get_hl() + 1); return 8;
-        case 0x32: bus.write(get_hl(), a); set_hl(get_hl() - 1); return 8;
-        case 0x0A: a = bus.read(get_bc()); return 8;
-        case 0x1A: a = bus.read(get_de()); return 8;
-        case 0x2A: a = bus.read(get_hl()); set_hl(get_hl() + 1); return 8;
-        case 0x3A: a = bus.read(get_hl()); set_hl(get_hl() - 1); return 8;
+        case 0x02: write8(get_bc(), a); return 8;
+        case 0x12: write8(get_de(), a); return 8;
+        case 0x22: write8(get_hl(), a); set_hl(get_hl() + 1); return 8;
+        case 0x32: write8(get_hl(), a); set_hl(get_hl() - 1); return 8;
+        case 0x0A: a = read8(get_bc()); return 8;
+        case 0x1A: a = read8(get_de()); return 8;
+        case 0x2A: a = read8(get_hl()); set_hl(get_hl() + 1); return 8;
+        case 0x3A: a = read8(get_hl()); set_hl(get_hl() - 1); return 8;
 
-        case 0xE0: bus.write(0xFF00 + fetch_byte(), a); return 12;
-        case 0xF0: a = bus.read(0xFF00 + fetch_byte()); return 12;
-        case 0xE2: bus.write(0xFF00 + c, a); return 8;
-        case 0xF2: a = bus.read(0xFF00 + c); return 8;
-        case 0xEA: bus.write(fetch_word(), a); return 16;
-        case 0xFA: a = bus.read(fetch_word()); return 16;
+        case 0xE0: write8(0xFF00 + fetch_byte(), a); return 12;
+        case 0xF0: a = read8(0xFF00 + fetch_byte()); return 12;
+        case 0xE2: write8(0xFF00 + c, a); return 8;
+        case 0xF2: a = read8(0xFF00 + c); return 8;
+        case 0xEA: write8(fetch_word(), a); return 16;
+        case 0xFA: a = read8(fetch_word()); return 16;
 
         // --- ADD / ADC ---
-        case 0x87: alu_add(a); return 4; case 0x80: alu_add(b); return 4; case 0x81: alu_add(c); return 4; case 0x82: alu_add(d); return 4; case 0x83: alu_add(e); return 4; case 0x84: alu_add(h); return 4; case 0x85: alu_add(l); return 4; case 0x86: alu_add(bus.read(get_hl())); return 8; case 0xC6: alu_add(fetch_byte()); return 8;
-        case 0x8F: alu_adc(a); return 4; case 0x88: alu_adc(b); return 4; case 0x89: alu_adc(c); return 4; case 0x8A: alu_adc(d); return 4; case 0x8B: alu_adc(e); return 4; case 0x8C: alu_adc(h); return 4; case 0x8D: alu_adc(l); return 4; case 0x8E: alu_adc(bus.read(get_hl())); return 8; case 0xCE: alu_adc(fetch_byte()); return 8;
+        case 0x87: alu_add(a); return 4; case 0x80: alu_add(b); return 4; case 0x81: alu_add(c); return 4; case 0x82: alu_add(d); return 4; case 0x83: alu_add(e); return 4; case 0x84: alu_add(h); return 4; case 0x85: alu_add(l); return 4; case 0x86: alu_add(read8(get_hl())); return 8; case 0xC6: alu_add(fetch_byte()); return 8;
+        case 0x8F: alu_adc(a); return 4; case 0x88: alu_adc(b); return 4; case 0x89: alu_adc(c); return 4; case 0x8A: alu_adc(d); return 4; case 0x8B: alu_adc(e); return 4; case 0x8C: alu_adc(h); return 4; case 0x8D: alu_adc(l); return 4; case 0x8E: alu_adc(read8(get_hl())); return 8; case 0xCE: alu_adc(fetch_byte()); return 8;
 
         // --- SUB / SBC ---
-        case 0x97: alu_sub(a); return 4; case 0x90: alu_sub(b); return 4; case 0x91: alu_sub(c); return 4; case 0x92: alu_sub(d); return 4; case 0x93: alu_sub(e); return 4; case 0x94: alu_sub(h); return 4; case 0x95: alu_sub(l); return 4; case 0x96: alu_sub(bus.read(get_hl())); return 8; case 0xD6: alu_sub(fetch_byte()); return 8;
-        case 0x9F: alu_sbc(a); return 4; case 0x98: alu_sbc(b); return 4; case 0x99: alu_sbc(c); return 4; case 0x9A: alu_sbc(d); return 4; case 0x9B: alu_sbc(e); return 4; case 0x9C: alu_sbc(h); return 4; case 0x9D: alu_sbc(l); return 4; case 0x9E: alu_sbc(bus.read(get_hl())); return 8; case 0xDE: alu_sbc(fetch_byte()); return 8;
+        case 0x97: alu_sub(a); return 4; case 0x90: alu_sub(b); return 4; case 0x91: alu_sub(c); return 4; case 0x92: alu_sub(d); return 4; case 0x93: alu_sub(e); return 4; case 0x94: alu_sub(h); return 4; case 0x95: alu_sub(l); return 4; case 0x96: alu_sub(read8(get_hl())); return 8; case 0xD6: alu_sub(fetch_byte()); return 8;
+        case 0x9F: alu_sbc(a); return 4; case 0x98: alu_sbc(b); return 4; case 0x99: alu_sbc(c); return 4; case 0x9A: alu_sbc(d); return 4; case 0x9B: alu_sbc(e); return 4; case 0x9C: alu_sbc(h); return 4; case 0x9D: alu_sbc(l); return 4; case 0x9E: alu_sbc(read8(get_hl())); return 8; case 0xDE: alu_sbc(fetch_byte()); return 8;
 
         // --- AND / OR / XOR / CP ---
-        case 0xA7: alu_and(a); return 4; case 0xA0: alu_and(b); return 4; case 0xA1: alu_and(c); return 4; case 0xA2: alu_and(d); return 4; case 0xA3: alu_and(e); return 4; case 0xA4: alu_and(h); return 4; case 0xA5: alu_and(l); return 4; case 0xA6: alu_and(bus.read(get_hl())); return 8; case 0xE6: alu_and(fetch_byte()); return 8;
-        case 0xB7: alu_or(a); return 4;  case 0xB0: alu_or(b); return 4;  case 0xB1: alu_or(c); return 4;  case 0xB2: alu_or(d); return 4;  case 0xB3: alu_or(e); return 4;  case 0xB4: alu_or(h); return 4;  case 0xB5: alu_or(l); return 4;  case 0xB6: alu_or(bus.read(get_hl())); return 8;  case 0xF6: alu_or(fetch_byte()); return 8;
-        case 0xAF: alu_xor(a); return 4; case 0xA8: alu_xor(b); return 4; case 0xA9: alu_xor(c); return 4; case 0xAA: alu_xor(d); return 4; case 0xAB: alu_xor(e); return 4; case 0xAC: alu_xor(h); return 4; case 0xAD: alu_xor(l); return 4; case 0xAE: alu_xor(bus.read(get_hl())); return 8; case 0xEE: alu_xor(fetch_byte()); return 8;
-        case 0xBF: alu_cp(a); return 4;  case 0xB8: alu_cp(b); return 4;  case 0xB9: alu_cp(c); return 4;  case 0xBA: alu_cp(d); return 4;  case 0xBB: alu_cp(e); return 4;  case 0xBC: alu_cp(h); return 4;  case 0xBD: alu_cp(l); return 4;  case 0xBE: alu_cp(bus.read(get_hl())); return 8;  case 0xFE: alu_cp(fetch_byte()); return 8;
+        case 0xA7: alu_and(a); return 4; case 0xA0: alu_and(b); return 4; case 0xA1: alu_and(c); return 4; case 0xA2: alu_and(d); return 4; case 0xA3: alu_and(e); return 4; case 0xA4: alu_and(h); return 4; case 0xA5: alu_and(l); return 4; case 0xA6: alu_and(read8(get_hl())); return 8; case 0xE6: alu_and(fetch_byte()); return 8;
+        case 0xB7: alu_or(a); return 4;  case 0xB0: alu_or(b); return 4;  case 0xB1: alu_or(c); return 4;  case 0xB2: alu_or(d); return 4;  case 0xB3: alu_or(e); return 4;  case 0xB4: alu_or(h); return 4;  case 0xB5: alu_or(l); return 4;  case 0xB6: alu_or(read8(get_hl())); return 8;  case 0xF6: alu_or(fetch_byte()); return 8;
+        case 0xAF: alu_xor(a); return 4; case 0xA8: alu_xor(b); return 4; case 0xA9: alu_xor(c); return 4; case 0xAA: alu_xor(d); return 4; case 0xAB: alu_xor(e); return 4; case 0xAC: alu_xor(h); return 4; case 0xAD: alu_xor(l); return 4; case 0xAE: alu_xor(read8(get_hl())); return 8; case 0xEE: alu_xor(fetch_byte()); return 8;
+        case 0xBF: alu_cp(a); return 4;  case 0xB8: alu_cp(b); return 4;  case 0xB9: alu_cp(c); return 4;  case 0xBA: alu_cp(d); return 4;  case 0xBB: alu_cp(e); return 4;  case 0xBC: alu_cp(h); return 4;  case 0xBD: alu_cp(l); return 4;  case 0xBE: alu_cp(read8(get_hl())); return 8;  case 0xFE: alu_cp(fetch_byte()); return 8;
 
         // --- INC / DEC ---
-        case 0x3C: a = alu_inc(a); return 4; case 0x04: b = alu_inc(b); return 4; case 0x0C: c = alu_inc(c); return 4; case 0x14: d = alu_inc(d); return 4; case 0x1C: e = alu_inc(e); return 4; case 0x24: h = alu_inc(h); return 4; case 0x2C: l = alu_inc(l); return 4; case 0x34: bus.write(get_hl(), alu_inc(bus.read(get_hl()))); return 12;
-        case 0x3D: a = alu_dec(a); return 4; case 0x05: b = alu_dec(b); return 4; case 0x0D: c = alu_dec(c); return 4; case 0x15: d = alu_dec(d); return 4; case 0x1D: e = alu_dec(e); return 4; case 0x25: h = alu_dec(h); return 4; case 0x2D: l = alu_dec(l); return 4; case 0x35: bus.write(get_hl(), alu_dec(bus.read(get_hl()))); return 12;
+        case 0x3C: a = alu_inc(a); return 4; case 0x04: b = alu_inc(b); return 4; case 0x0C: c = alu_inc(c); return 4; case 0x14: d = alu_inc(d); return 4; case 0x1C: e = alu_inc(e); return 4; case 0x24: h = alu_inc(h); return 4; case 0x2C: l = alu_inc(l); return 4; case 0x34: write8(get_hl(), alu_inc(read8(get_hl()))); return 12;
+        case 0x3D: a = alu_dec(a); return 4; case 0x05: b = alu_dec(b); return 4; case 0x0D: c = alu_dec(c); return 4; case 0x15: d = alu_dec(d); return 4; case 0x1D: e = alu_dec(e); return 4; case 0x25: h = alu_dec(h); return 4; case 0x2D: l = alu_dec(l); return 4; case 0x35: write8(get_hl(), alu_dec(read8(get_hl()))); return 12;
 
         case 0x03: set_bc(get_bc() + 1); return 8;
         case 0x13: set_de(get_de() + 1); return 8;
@@ -315,13 +353,13 @@ int CPU::execute_opcode(uint8_t opcode) {
         case 0xE1: set_hl(pop16()); return 12;
         case 0xF1: set_af(pop16()); return 12;
 
-        case 0x08: { uint16_t addr = fetch_word(); bus.write(addr, sp & 0xFF); bus.write(addr + 1, (sp >> 8) & 0xFF); return 20; }
+        case 0x08: { uint16_t addr = fetch_word(); write8(addr, sp & 0xFF); write8(addr + 1, (sp >> 8) & 0xFF); return 20; }
 
         case 0x18: { int8_t offset = static_cast<int8_t>(fetch_byte()); pc += offset; return 12; }
-        case 0x20: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (!get_flag(FLAG_Z)) pc += offset; return 12; }
-        case 0x28: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (get_flag(FLAG_Z)) pc += offset; return 12; }
-        case 0x30: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (!get_flag(FLAG_C)) pc += offset; return 12; }
-        case 0x38: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (get_flag(FLAG_C)) pc += offset; return 12; }
+        case 0x20: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (!get_flag(FLAG_Z)) { pc += offset; return 12; } return 8; }
+        case 0x28: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (get_flag(FLAG_Z)) { pc += offset; return 12; } return 8; }
+        case 0x30: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (!get_flag(FLAG_C)) { pc += offset; return 12; } return 8; }
+        case 0x38: { int8_t offset = static_cast<int8_t>(fetch_byte()); if (get_flag(FLAG_C)) { pc += offset; return 12; } return 8; }
 
         case 0xC3: pc = fetch_word(); return 16;
         case 0xE9: pc = get_hl(); return 4;
@@ -333,10 +371,10 @@ int CPU::execute_opcode(uint8_t opcode) {
         case 0xDC: { uint16_t target = fetch_word(); if (get_flag(FLAG_C)) { push16(pc); pc = target; return 24; } return 12; }
 
         case 0xC9: pc = pop16(); return 16;
-        case 0xC0: if (!get_flag(FLAG_Z)) { pc = pop16(); return 20; } return 8;
-        case 0xC8: if (get_flag(FLAG_Z))  { pc = pop16(); return 20; } return 8;
-        case 0xD0: if (!get_flag(FLAG_C)) { pc = pop16(); return 20; } return 8;
-        case 0xD8: if (get_flag(FLAG_C))  { pc = pop16(); return 20; } return 8;
+        case 0xC0: idle(); if (!get_flag(FLAG_Z)) { pc = pop16(); return 20; } return 8;
+        case 0xC8: idle(); if (get_flag(FLAG_Z))  { pc = pop16(); return 20; } return 8;
+        case 0xD0: idle(); if (!get_flag(FLAG_C)) { pc = pop16(); return 20; } return 8;
+        case 0xD8: idle(); if (get_flag(FLAG_C))  { pc = pop16(); return 20; } return 8;
         case 0xD9: pc = pop16(); ime = true; return 16;
 
         case 0xC7: push16(pc); pc = 0x0000; return 16;
@@ -432,14 +470,14 @@ int CPU::execute_cb_opcode() {
     auto get_reg = [&](uint8_t idx) -> uint8_t {
         switch (idx) {
             case 0: return b; case 1: return c; case 2: return d; case 3: return e;
-            case 4: return h; case 5: return l; case 6: return bus.read(get_hl()); default: return a;
+            case 4: return h; case 5: return l; case 6: return read8(get_hl()); default: return a;
         }
     };
 
     auto set_reg = [&](uint8_t idx, uint8_t val) {
         switch (idx) {
             case 0: b = val; break; case 1: c = val; break; case 2: d = val; break; case 3: e = val; break;
-            case 4: h = val; break; case 5: l = val; break; case 6: bus.write(get_hl(), val); break; default: a = val; break;
+            case 4: h = val; break; case 5: l = val; break; case 6: write8(get_hl(), val); break; default: a = val; break;
         }
     };
 
@@ -512,7 +550,7 @@ int CPU::execute_cb_opcode() {
         set_reg(reg_idx, val & ~(1 << bit_idx));
         return (reg_idx == 6) ? 16 : 8;
     } 
-    else if (cb >= 0xC0 && cb <= 0xFF) { // SET n, r
+    else if (cb >= 0xC0) { // SET n, r
         set_reg(reg_idx, val | (1 << bit_idx));
         return (reg_idx == 6) ? 16 : 8;
     }

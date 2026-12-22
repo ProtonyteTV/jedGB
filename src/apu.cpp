@@ -1,4 +1,5 @@
 #include "apu.hpp"
+#include "state.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -115,6 +116,19 @@ void BlipBuffer::read(float* out, int count) {
     }
     std::copy(buf_.begin() + count, buf_.end(), buf_.begin());
     std::fill(buf_.end() - count, buf_.end(), 0.0f);
+}
+
+void BlipBuffer::serialize(StateStream& s) {
+    s.pod(offset_);
+    s.pod(acc_);
+    s.pod(cap_);
+    s.bytes(buf_.data(), buf_.size() * sizeof(float));
+}
+
+void BlipBuffer::clear() {
+    std::fill(buf_.begin(), buf_.end(), 0.0f);
+    acc_ = cap_ = 0.0;
+    offset_ = 0;
 }
 
 // ===========================================================================
@@ -593,6 +607,37 @@ uint8_t APU::read_wave_ram(int index) {
 void APU::write_wave_ram(int index, uint8_t v) {
     if (!wave_.enabled) { wave_.ram[index] = v; return; }
     if (cgb_ || (now_ - wave_.last_read) < 2) wave_.ram[wave_.phase >> 1] = v;
+}
+
+void APU::serialize(StateStream& s) {
+    s.boolean(cgb_);
+    s.boolean(powered_);
+    s.bytes(regs_, sizeof(regs_));
+    s.pod(sq1_);
+    s.pod(sq2_);
+    s.pod(wave_);
+    s.pod(noise_);
+    s.bytes(amp_, sizeof(amp_));
+    s.bytes(cur_l_, sizeof(cur_l_));
+    s.bytes(cur_r_, sizeof(cur_r_));
+    s.pod(now_);
+    s.pod(last_);
+    s.pod(next_fs_);
+    s.pod(fs_phase_);
+    left_.serialize(s);
+    right_.serialize(s);
+
+    if (!s.saving()) {
+        out_.clear();
+        fs_phase_ &= 7;
+        sq1_.phase &= 7; sq2_.phase &= 7; wave_.phase &= 31;
+        now_ = 0; last_ = 0;                 // states are always taken on a frame boundary
+        left_.sanitize(); right_.sanitize();
+        if (next_fs_ < 0 || next_fs_ > FS_PERIOD) next_fs_ = FS_PERIOD;
+        for (Square* q : {&sq1_, &sq2_}) q->next = std::max(0, std::min(q->next, 1 << 20));
+        wave_.next = std::max(0, std::min(wave_.next, 1 << 20));
+        noise_.next = std::max(0, std::min(noise_.next, 1 << 20));
+    }
 }
 
 // ---------------------------------------------------------------------------
