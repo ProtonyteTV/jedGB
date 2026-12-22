@@ -12,6 +12,14 @@ A Game Boy, Game Boy Color and Super Game Boy emulator with an SDL2 frontend and
 * **Saves:** Crash-safe battery saves, `.bak` backups, 10 save-state slots, undo for the last state load and 60 seconds of rewind.
 * **Frontend:** Toolbar, gamepad support, fast forward, screenshots, remembered settings and auto-pause.
 
+## System requirements
+
+| System | Needs |
+| :--- | :--- |
+| Windows (x86-64) | Windows 10 version 1903 or later for non-English file names |
+| Linux (x86-64) | Depends on where it was built. A build made on Ubuntu 24.04 needs glibc 2.38 or later |
+| macOS | 11 or later (builds from `build-macos.sh`) |
+
 ## Controls
 
 | Action | Key |
@@ -36,7 +44,6 @@ A Game Boy, Game Boy Color and Super Game Boy emulator with an SDL2 frontend and
 You need a C++20 compiler and CMake 3.20 or newer. For a normal build against your installed SDL2:
 
 ```bash
-git clone https://github.com/jedPlatforms/jedGB.git
 git clone https://github.com/jedPlatforms/jedGB.git
 cd jedGB
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -97,14 +104,12 @@ objdump -p build-static/jedGB.exe | grep "DLL Name"
 ```bash
 xcode-select --install
 brew install cmake
-curl -LO https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
-tar xzf SDL2-2.30.9.tar.gz
-cmake -B build-static -DCMAKE_BUILD_TYPE=Release \
-  -DJEDGB_SDL_SOURCE_DIR="$PWD/SDL2-2.30.9" -DSDL_SHARED=OFF -DSDL_STATIC=ON
-cmake --build build-static
+bash build-macos.sh
 ```
 
-The result is an unsigned command-line binary. macOS will warn people who download it unless you sign and notarize it.
+This builds SDL2 and a universal (Apple Silicon and Intel) binary for macOS 11 or later, and packs it as `jedGB-27.0-macos-universal.tar.gz`. The script has not yet been run on a Mac.
+
+The result is a command-line binary with only an ad-hoc signature. macOS will block or warn people who download it unless you sign it with a Developer ID and notarize it.
 
 ### Phones
 
